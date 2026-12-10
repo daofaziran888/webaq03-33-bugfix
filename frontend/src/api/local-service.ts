@@ -2,6 +2,7 @@ import { MODULE_BY_KEY } from '@/data/modules'
 import { allRows, listRows, resetRows, saveRows } from '@/data/local-store'
 import type { ActionResult, EntryRow, ModuleMeta, OverviewResult, PageResult } from '@/data/types'
 import { domainFor } from '@/domain'
+import { noteSourceAction, reconcileAnalysisMarks } from '@/domain/review-case'
 
 // 会写进数据的「往回走」动作：命中就把这条记录标成异常态，看板上能一眼看出来。
 const NEGATIVE_ACTIONS = ['撤回', '撤销', '作废', '拒绝', '驳回', '停用', '忽略', '下线', '回滚']
@@ -76,6 +77,24 @@ export function runAction(key: string, id: number, action: string): ActionResult
   const next = [...rows]
   next[index] = updated
   saveRows(key, next)
+
+  // 撤回 / 状态变更后的跨模块后续处理：
+  // 温湿度、空白等异常源记录一旦撤回或改态，立即重算复核依据台账，
+  // 清掉分析上残留的失效异常标记，同时保留已办依据的留痕。
+  if (key === 'room' || key === 'blank') {
+    try {
+      noteSourceAction(key, id, action)
+    } catch (error) {
+      console.error('复核依据后续处理失败', error)
+    }
+  } else if (key === 'analysis' || key === 'review') {
+    try {
+      reconcileAnalysisMarks()
+    } catch (error) {
+      console.error('分析标记对账失败', error)
+    }
+  }
+
   return { ok: true, message: `${meta.entity}已${action}，当前状态「${target}」` }
 }
 

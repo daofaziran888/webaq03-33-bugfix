@@ -70,3 +70,26 @@ npm run build
 - 状态流转由 `local-service.ts` 统一落盘，模块级字段校验和动作规则在
   `frontend/src/domain/<模块>.ts`，共享页面不写业务判断。
 - 想回到初始数据：清掉浏览器里 `lab-analysis-desk:entries` 这一项，或调用 `resetModule(模块)`。
+
+## 分析复核依据与撤回后续处理
+
+一份分析（如 `ANA-1`）可以同时挂多条互相独立的异常依据：温湿度记环境异常
+（同一房间时间相邻的两条记录也是两条独立依据，可分别确认、分别撤回）与空白实验
+超限（如 `BL-2`）。相关实现：
+
+- `src/domain/review-case.ts`：依据台账。依据是否生效只由源记录当前状态/读数实时
+  推导；源记录「撤回记录」或被更正回阈值内后，依据标记为「已撤回 · 该项原因不再
+  适用」，但受理/办理留痕保留。撤回动作经 `local-service.runAction` 触发
+  `noteSourceAction → reconcileAnalysisMarks`，清掉分析行上的残留 `abnormal`；
+  只要还有一条生效依据（例如仍超限的 BL-2）未办结，案例保持「待核」且不可放行。
+- `src/data/review-ledger-store.ts`：领取/签收/结清/在办接手/放行的责任台账，
+  持久化在 `lab-analysis-desk:review-ledger`；同一依据同一时刻只有一个受理人，
+  原席可把同一份在办接手继续转到另一条生效依据（`continueHandoff`），也可结清
+  环境事项后由下一席领取（`claimBasis`）。
+- 页面入口：侧边栏「复核依据台」(`/review-queue`) 与更正明细
+  `/review-case/:分析编号`（也兼容 `/review/:分析编号`）；`结果复核` 页顶部的
+  「复核依据待办」面板、复核行的「复核明细」、温湿度/空白清单行的「更正明细」
+  以及跨模块检查项的「查看复核依据明细」都可进入同一案例。明细页把本次更正的
+  源记录固定在页首聚焦卡内，390×844 下撤回按钮位于页首 1120px 以内且可直接执行。
+- 链路断言见 `src/domain/review-case.test.ts`，跨模块检查回归见
+  `src/domain/cross-module.test.ts`。

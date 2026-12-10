@@ -68,6 +68,37 @@ function parseNum(s: string | undefined): number {
   return isNaN(n) ? NaN : n
 }
 
+/** 对外复用的数字解析：非法值返回 NaN，便于复核依据台账复用同一套判定口径 */
+export function toNumber(value: unknown): number {
+  if (typeof value === 'number') return Number.isNaN(value) ? NaN : value
+  return parseNum(value === undefined || value === null ? undefined : String(value))
+}
+
+/** 温湿度异常阈值：温度 > 30℃ 或湿度 > 80% */
+export const ROOM_TEMP_LIMIT = 30
+export const ROOM_HUMID_LIMIT = 80
+/** 空白值超标阈值：空白值 > 0.01 */
+export const BLANK_VALUE_LIMIT = 0.01
+
+/** 返回一条温湿度记录当前仍然成立的异常原因（读数本身超标即返回，不看状态） */
+export function roomAbnormalReasons(r: EntryRow): string[] {
+  const temp = toNumber(r['温度读数'])
+  const humid = toNumber(r['湿度读数'])
+  const tempAbnormal = !isNaN(temp) && temp > ROOM_TEMP_LIMIT
+  const humidAbnormal = !isNaN(humid) && humid > ROOM_HUMID_LIMIT
+  const reasons: string[] = []
+  if (tempAbnormal) reasons.push(`温度 ${temp}℃ 偏高`)
+  if (humidAbnormal) reasons.push(`湿度 ${humid}% 偏高`)
+  return reasons
+}
+
+/** 返回空白记录的超标信息；未超标或数值非法时返回 null */
+export function blankExceedance(b: EntryRow): { value: number; indicator: string } | null {
+  const blankValue = toNumber(b['空白值'])
+  if (isNaN(blankValue) || blankValue <= BLANK_VALUE_LIMIT) return null
+  return { value: blankValue, indicator: String(b['检测指标'] ?? '') }
+}
+
 /** 当前日期 */
 function today(): Date {
   return new Date()
@@ -258,10 +289,11 @@ export function checkBlankExceedance(): CrossFlowCheck[] {
   const analyses = listRows('analysis')
 
   for (const b of blanks) {
-    const blankValue = parseNum(String(b['空白值'] ?? ''))
-    if (isNaN(blankValue) || blankValue <= 0.01) continue
+    const exceed = blankExceedance(b)
+    if (!exceed) continue
 
-    const indicator = String(b['检测指标'] ?? '')
+    const indicator = exceed.indicator
+    const blankValue = exceed.value
     const affected = analyses.filter((a) => {
       // 空白的"检测指标"对分析记录的"方法编号"做模糊匹配
       const methodNo = String(a['方法编号'] ?? '')
@@ -324,16 +356,9 @@ export function checkRoomAbnormal(): CrossFlowCheck[] {
   const analyses = listRows('analysis')
 
   for (const r of rooms) {
-    const temp = parseNum(String(r['温度读数'] ?? ''))
-    const humid = parseNum(String(r['湿度读数'] ?? ''))
-    const tempAbnormal = !isNaN(temp) && temp > 30
-    const humidAbnormal = !isNaN(humid) && humid > 80
+    const reasons = roomAbnormalReasons(r)
 
-    if (!tempAbnormal && !humidAbnormal) continue
-
-    const reasons: string[] = []
-    if (tempAbnormal) reasons.push(`温度 ${temp}℃ 偏高`)
-    if (humidAbnormal) reasons.push(`湿度 ${humid}% 偏高`)
+    if (reasons.length === 0) continue
 
     checks.push({
       id: `room-abnormal-${r.id}`,

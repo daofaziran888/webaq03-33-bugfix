@@ -22,6 +22,9 @@
       </article>
     </div>
 
+    <!-- 结果复核模块：按分析汇总的复核依据待办（撤回后续处理的统一入口） -->
+    <ReviewTodoPanel v-if="meta.key === 'review'" />
+
     <p class="status-legend">
       <span v-for="item in statusSummary" :key="item.status" class="legend-item">
         {{ item.status }}：{{ item.count }}
@@ -60,6 +63,22 @@
             >
               {{ action }}
             </button>
+            <RouterLink
+              v-if="meta.key === 'review' && reviewCaseNo(row)"
+              class="link row-detail-link"
+              :to="`/review-case/${encodeURIComponent(reviewCaseNo(row) as string)}`"
+              :data-testid="`review-row-detail-${row.id}`"
+            >
+              复核明细
+            </RouterLink>
+            <RouterLink
+              v-if="(meta.key === 'room' || meta.key === 'blank') && sourceDetailLink(row)"
+              class="link row-detail-link"
+              :to="sourceDetailLink(row) as string"
+              :data-testid="`source-row-detail-${row.id}`"
+            >
+              更正明细
+            </RouterLink>
           </td>
         </tr>
         <tr v-if="!rows.length">
@@ -165,6 +184,14 @@
             <p class="check-meta" v-if="check.affectedRowIds.length">
               影响 {{ check.affectedRowIds.length }} 条 {{ check.targetModule }} 记录
             </p>
+            <RouterLink
+              v-if="check.triggerModule === 'room' || check.triggerModule === 'blank'"
+              class="link cross-detail-link"
+              :to="crossCheckLink(check)"
+              :data-testid="`cross-review-link-${check.id}`"
+            >
+              查看复核依据明细 →
+            </RouterLink>
           </article>
         </div>
       </div>
@@ -186,16 +213,21 @@ import type { EntryRow } from '@/data/types'
 import {
   type CrossFlowAction,
   type CrossFlowResult,
+  type CrossFlowCheck,
   applyCrossModuleMark,
   getCrossFlowActions,
   runAllChecks,
 } from '@/domain/cross-module'
+import { buildReviewCase, buildReviewQueue, caseKeyForSource, reconcileAnalysisMarks } from '@/domain/review-case'
+import ReviewTodoPanel from '@/components/ReviewTodoPanel.vue'
 
 const props = defineProps<{ moduleKey: string }>()
 const meta = moduleMeta(props.moduleKey)
 const rows = ref<EntryRow[]>([])
 const total = ref(0)
 const errorMessage = ref('')
+// 源记录（温湿度 / 空白）→ 所属复核案例编号，用于行内「更正明细」入口
+const sourceCaseMap = ref<Map<string, string>>(new Map())
 const filters = ref<Record<string, string>>({})
 const filterFields = meta.fields.slice(0, 3)
 const showCreate = ref(false)
@@ -239,7 +271,35 @@ function clearCrossResult() {
 function applyCrossMark() {
   if (!crossResult.value) return
   crossMarkResult.value = applyCrossModuleMark(crossResult.value)
+  // 标记后立即按依据台账对账：撤回残留不会被这次标记重新写回
+  reconcileAnalysisMarks()
   void reload()
+}
+
+/** 结果复核行 → 对应分析是否存在带异常依据的案例 */
+function reviewCaseNo(row: EntryRow): string | null {
+  const no = String(row['分析编号'] ?? '').trim()
+  if (!no) return null
+  const c = buildReviewCase(no)
+  return c && c.bases.length > 0 ? no : null
+}
+
+/** 温湿度 / 空白行 → 直达所属分析的更正明细并聚焦该条源记录 */
+function sourceDetailLink(row: EntryRow): string | null {
+  if (meta.key !== 'room' && meta.key !== 'blank') return null
+  const key = sourceCaseMap.value.get(`${meta.key}:${Number(row.id)}`)
+  if (!key) return null
+  return `/review-case/${encodeURIComponent(key)}?focus=${encodeURIComponent(`${meta.key}:${row.id}`)}`
+}
+
+/** 检查面板里的温湿度 / 空白检查 → 直达该源记录所属分析的更正明细并聚焦该依据 */
+function crossCheckLink(check: CrossFlowCheck): string {
+  if (check.triggerModule === 'room' || check.triggerModule === 'blank') {
+    const key = caseKeyForSource(check.triggerModule, check.triggerRowId)
+    const focus = `${check.triggerModule}:${check.triggerRowId}`
+    if (key) return `/review-case/${encodeURIComponent(key)}?focus=${encodeURIComponent(focus)}`
+  }
+  return '/review-queue'
 }
 
 function resetFilters() {
@@ -297,6 +357,11 @@ async function reload() {
     if (current !== requestNumber) return
     rows.value = payload.items
     total.value = payload.total
+    const map = new Map<string, string>()
+    for (const c of buildReviewQueue()) {
+      for (const b of c.bases) map.set(b.id, c.analysisNo)
+    }
+    sourceCaseMap.value = map
   } catch (error) {
     if (current === requestNumber) errorMessage.value = error instanceof Error ? error.message : '业务列表读取失败'
   }
